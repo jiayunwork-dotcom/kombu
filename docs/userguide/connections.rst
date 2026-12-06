@@ -257,3 +257,27 @@ py-amqp
 
 :read_timeout: Timeout for reading data from RabbitMQ.
 :write_timeout: Timeout for writing data to RabbitMQ.
+
+memory
+~~~~~~
+
+:isolate_vhost: When enabled, the in-memory transport keeps a separate
+  set of exchanges, bindings, queues and queued messages for each
+  non-empty, case-sensitive ``virtual_host`` (the default is ``/``).
+  Connections to the same virtual host share that state, while different
+  virtual hosts and connections created without this option stay fully
+  isolated.  Invalid option values or virtual hosts raise
+  :class:`ValueError` when the connection is established::
+
+      >>> connection = Connection(
+      ...     transport='memory',
+      ...     virtual_host='jobs',
+      ...     transport_options={'isolate_vhost': True},
+      ... )
+
+  An isolated virtual host can be cleared at any time with
+  :meth:`~kombu.Connection.reset_memory_vhost`.  Connections, channels
+  and messages created before the reset are invalidated afterwards and
+  raise :class:`~kombu.exceptions.MemoryVhostResetError`; close the
+  stale connection and call :meth:`~kombu.Connection.connect` again to
+  attach to the fresh host state.

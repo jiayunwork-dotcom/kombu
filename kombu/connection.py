@@ -293,12 +293,14 @@ class Connection:
 
     def connect(self):
         """Establish connection to server immediately."""
+        self._ensure_memory_vhost_not_reset()
         return self._ensure_connection(
             max_retries=1, reraise_as_library_errors=False
         )
 
     def channel(self):
         """Create and return a new channel."""
+        self._ensure_memory_vhost_not_reset()
         self._debug('create channel')
         chan = self.transport.create_channel(self.connection)
         if _log_channel:  # pragma: no cover
@@ -338,7 +340,74 @@ class Connection:
         ------
             socket.timeout: if the timeout is exceeded.
         """
+        self._ensure_memory_vhost_not_reset()
         return self.transport.drain_events(self.connection, **kwargs)
+
+    def reset_memory_vhost(self):
+        """Reset the state of an isolated in-memory virtual host.
+
+        Only supported by ``memory`` connections created with the
+        ``isolate_vhost`` transport option enabled::
+
+            >>> connection = Connection(
+            ...     transport='memory',
+            ...     virtual_host='jobs',
+            ...     transport_options={'isolate_vhost': True},
+            ... )
+            >>> connection.reset_memory_vhost()
+
+        Every exchange, binding, queue and queued message stored for the
+        connection's :attr:`virtual_host` is cleared, while other hosts
+        are left untouched.  The method may be called before the
+        connection is established.
+
+        After the reset, connections that were already open to the host
+        are stale: their ``connect()``, ``channel()`` and
+        ``drain_events()`` methods, the operations issued through their
+        channels and the acknowledgment methods of messages delivered
+        before the reset raise
+        :class:`~kombu.exceptions.MemoryVhostResetError`.  Close such a
+        connection and call :meth:`connect` again to attach to the fresh
+        host state.
+
+        Returns
+        -------
+            None
+
+        Raises
+        ------
+            ValueError: if the connection does not use the memory
+                transport or does not have ``isolate_vhost`` enabled,
+                or when the isolated host configuration is invalid.
+        """
+        from .transport import memory as memory_transport
+
+        transport_cls = self.get_transport_cls()
+        if transport_cls is not memory_transport.Transport:
+            raise ValueError(
+                'reset_memory_vhost() is only supported by memory '
+                f'transport connections, got {self.transport_cls!r}')
+        virtual_host = memory_transport.get_isolated_vhost(self)
+        if virtual_host is None:
+            raise ValueError(
+                'reset_memory_vhost() requires the memory transport option '
+                "'isolate_vhost' to be enabled")
+        if self._transport is not None:
+            # An open (or previously opened) connection is invalidated by
+            # the reset and has to be re-established before reuse.
+            self._transport._raise_if_vhost_reset()
+            self._transport.reset_vhost()
+        else:
+            # Allowed before the connection is ever established.
+            memory_transport._vhost_registry.reset(virtual_host)
+
+    def _ensure_memory_vhost_not_reset(self):
+        # Only isolated memory connections keep a generation counter, so
+        # this check is a no-op for every other transport.
+        transport = self._transport
+        if transport is not None and hasattr(
+                transport, '_raise_if_vhost_reset'):
+            transport._raise_if_vhost_reset()
 
     def maybe_close_channel(self, channel):
         """Close given channel, but ignore connection and channel errors."""
@@ -933,6 +1002,7 @@ class Connection:
             return self._connection
 
     def _connection_factory(self):
+        self._ensure_memory_vhost_not_reset()
         self.declared_entities.clear()
         self._default_channel = None
         self._connection = self._establish_connection()

@@ -19,6 +19,7 @@ __all__ = (
     'VersionMismatch', 'SerializerNotInstalled', 'ResourceError',
     'SerializationError', 'EncodeError', 'DecodeError', 'HttpError',
     'InconsistencyError', 'MessageAuthenticationError',
+    'MemoryVhostResetError',
 )
 
 BaseExceptionType = TypeVar('BaseExceptionType', bound=BaseException)
@@ -69,6 +70,18 @@ class MessageAuthenticationError(KombuError):
     Raised when a consumer with a ``verify_key`` receives an unsigned
     message, a message whose signature does not match, or a message that
     was not signed for the queue it was received from.
+    """
+
+
+class MemoryVhostResetError(KombuError):
+    """The isolated memory virtual host was reset.
+
+    Raised by memory transport connections, channels and messages that
+    were connected to an isolated virtual host before
+    :meth:`kombu.Connection.reset_memory_vhost` reset its state.
+    Such objects must not read or write the new state of the host; close
+    the stale connection and call :meth:`kombu.Connection.connect` again
+    to attach to the current host.
     """
 
 

@@ -6,6 +6,7 @@ import io
 import os
 import sys
 import types
+from collections import defaultdict
 from unittest.mock import MagicMock
 
 import pytest
@@ -37,10 +38,14 @@ def multiprocessing_workaround(request):
         pass  # Py3 missing _exithandlers
 
 
+@pytest.fixture
 def zzz_reset_memory_transport_state():
     yield
     from kombu.transport import memory
-    memory.Transport.state.clear()
+    memory.Transport.global_state.clear()
+    memory.Channel.queues = {}
+    memory.Channel.events = defaultdict(set)
+    memory._vhost_registry.clear()
 
 
 @pytest.fixture(autouse=True)

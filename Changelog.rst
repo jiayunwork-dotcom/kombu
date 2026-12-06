@@ -4,6 +4,17 @@
  Change history
 ================
 
+.. _version-unreleased:
+
+unreleased
+==========
+
+- The memory transport supports an ``isolate_vhost`` transport option:
+  enabled connections keep isolated exchanges, bindings, queues and
+  queued messages per non-empty, case-sensitive ``virtual_host``, and
+  ``Connection.reset_memory_vhost()`` clears a single isolated host
+  while invalidating its stale connections, channels and messages.
+
 .. _version-5.5.4:
 
 5.5.4
