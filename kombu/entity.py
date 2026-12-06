@@ -686,7 +686,7 @@ class Queue(MaybeChannelBound):
             nowait=nowait,
         )
 
-    def get(self, no_ack=None, accept=None):
+    def get(self, no_ack=None, accept=None, verify_key=None):
         """Poll the server for a new message.
 
         This method provides direct access to the messages in a
@@ -704,13 +704,26 @@ class Queue(MaybeChannelBound):
             no_ack (bool): If enabled the broker will
                 automatically ack messages.
             accept (Set[str]): Custom list of accepted content types.
+            verify_key (bytes): Non-empty HMAC key used to authenticate
+                the polled message against this queue's name.  When
+                omitted or :const:`None` the default receive behavior
+                is preserved.  Authentication failures raise
+                :class:`~kombu.exceptions.MessageAuthenticationError`;
+                the body is not deserialized on failure.
         """
+        from .security import validate_verify_key, verify_message
+
+        verify_key = validate_verify_key(verify_key)
         no_ack = self.no_ack if no_ack is None else no_ack
         message = self.channel.basic_get(queue=self.name, no_ack=no_ack)
         if message is not None:
             m2p = getattr(self.channel, 'message_to_python', None)
             if m2p:
                 message = m2p(message)
+            if verify_key is not None:
+                # The actual recipient queue is this queue, so verify
+                # before touching the serialized body.
+                verify_message(verify_key, message, self.name)
             if message.errors:
                 message._reraise_error()
             message.accept = prepare_accept_content(accept)

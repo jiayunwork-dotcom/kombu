@@ -12,6 +12,7 @@
     connections
     producers
     consumers
+    authentication
     examples
     simple
     pools

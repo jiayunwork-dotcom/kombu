@@ -41,9 +41,14 @@ class SimpleBase:
         self.buffer = deque()
         self.consumer.register_callback(self._receive)
 
-    def get(self, block=True, timeout=None):
+    def get(self, block=True, timeout=None, verify_key=None):
         if not block:
-            return self.get_nowait()
+            return self.get_nowait(verify_key=verify_key)
+
+        if verify_key is not None:
+            # The blocking path relies on the registered consumer, so
+            # authentication is configured there instead of per poll.
+            self.consumer.verify_key = verify_key
 
         self._consume()
 
@@ -75,8 +80,9 @@ class SimpleBase:
                 elapsed = monotonic() - time_start
                 remaining = timeout - elapsed
 
-    def get_nowait(self):
-        m = self.queue.get(no_ack=self.no_ack, accept=self.consumer.accept)
+    def get_nowait(self, verify_key=None):
+        m = self.queue.get(no_ack=self.no_ack, accept=self.consumer.accept,
+                           verify_key=verify_key)
         if not m:
             raise self.Empty()
         return m

@@ -18,7 +18,7 @@ __all__ = (
     'ChannelLimitExceeded', 'ConnectionError', 'ChannelError',
     'VersionMismatch', 'SerializerNotInstalled', 'ResourceError',
     'SerializationError', 'EncodeError', 'DecodeError', 'HttpError',
-    'InconsistencyError',
+    'InconsistencyError', 'MessageAuthenticationError',
 )
 
 BaseExceptionType = TypeVar('BaseExceptionType', bound=BaseException)
@@ -61,6 +61,15 @@ class NotBoundError(KombuError):
 
 class MessageStateError(KombuError):
     """The message has already been acknowledged."""
+
+
+class MessageAuthenticationError(KombuError):
+    """A message failed HMAC authentication.
+
+    Raised when a consumer with a ``verify_key`` receives an unsigned
+    message, a message whose signature does not match, or a message that
+    was not signed for the queue it was received from.
+    """
 
 
 class LimitExceeded(KombuError):

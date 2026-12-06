@@ -10,6 +10,15 @@ from .compression import compress
 from .connection import PooledConnection, is_connection, maybe_channel
 from .entity import Exchange, Queue, maybe_delivery_mode
 from .exceptions import ContentDisallowed
+from .security import (
+    SIGNATURE_HEADER,
+    SIGNED_QUEUES_HEADER,
+    sign_message,
+    validate_signing_key,
+    validate_signed_queues,
+    validate_verify_key,
+    verify_message,
+)
 from .serialization import dumps, prepare_accept_content
 from .utils.functional import ChannelPromise, maybe_list
 
@@ -124,7 +133,7 @@ class Producer:
                 content_type=None, content_encoding=None, serializer=None,
                 headers=None, compression=None, exchange=None, retry=False,
                 retry_policy=None, declare=None, expiration=None, timeout=None,
-                confirm_timeout=None,
+                confirm_timeout=None, signing_key=None, signed_queues=None,
                 **properties):
         """Publish message to the specified exchange.
 
@@ -158,6 +167,16 @@ class Producer:
                 for message to publish.
             confirm_timeout (float): Set confirm timeout to wait maximum timeout second
                 for message to confirm publishing if the channel is set to confirm publish mode.
+            signing_key (bytes): Non-empty HMAC key.  When given together
+                with ``signed_queues`` the message is authenticated with
+                an HMAC-SHA256 signature over the serialized body,
+                content type, content encoding and the complete set of
+                authorized queue names.  Both arguments must be given
+                together; passing only one, or invalid values, raises
+                :exc:`ValueError` and nothing is published.
+            signed_queues (List[str]): Non-empty list of distinct,
+                non-empty queue names the message is allowed to be
+                received from.
             **properties (Any): Additional message properties, see AMQP spec.
         """
         _publish = self._publish
@@ -168,6 +187,14 @@ class Producer:
         routing_key = self.routing_key if routing_key is None else routing_key
         compression = self.compression if compression is None else compression
 
+        if (signing_key is None) is not (signed_queues is None):
+            raise ValueError(
+                'signing_key and signed_queues must both be provided '
+                'or both omitted')
+        if signing_key is not None:
+            signing_key = validate_signing_key(signing_key)
+            signed_queues = validate_signed_queues(signed_queues)
+
         exchange_name, properties['delivery_mode'] = self._delivery_details(
             exchange or self.exchange, delivery_mode,
         )
@@ -177,7 +204,8 @@ class Producer:
 
         body, content_type, content_encoding = self._prepare(
             body, serializer, content_type, content_encoding,
-            compression, headers)
+            compression, headers,
+            signing_key=signing_key, signed_queues=signed_queues)
 
         if self.auto_declare and self.exchange.name:
             if self.exchange not in declare:
@@ -271,7 +299,8 @@ class Producer:
     close = release
 
     def _prepare(self, body, serializer=None, content_type=None,
-                 content_encoding=None, compression=None, headers=None):
+                 content_encoding=None, compression=None, headers=None,
+                 signing_key=None, signed_queues=None):
 
         # No content_type? Then we're serializing the data internally.
         if not content_type:
@@ -290,6 +319,18 @@ class Producer:
             # about it. So assume it's binary data.
             elif not content_encoding:
                 content_encoding = 'binary'
+
+        if signing_key is not None:
+            # The signature authenticates the serialized body before
+            # compression, together with the content metadata and the
+            # complete set of authorized queue names.  These values are
+            # computed once, so retries of the same publish resend the
+            # exact same signed message.
+            signature, queue_names = sign_message(
+                signing_key, body, content_type, content_encoding,
+                signed_queues)
+            headers[SIGNATURE_HEADER] = signature
+            headers[SIGNED_QUEUES_HEADER] = queue_names
 
         if compression:
             body, headers['compression'] = compress(body, compression)
@@ -317,6 +358,10 @@ class Consumer:
         on_message (Callable): See :attr:`on_message`
         on_decode_error (Callable): see :attr:`on_decode_error`.
         prefetch_count (int): see :attr:`prefetch_count`.
+        verify_key (bytes): Non-empty HMAC key used to authenticate
+            received messages against the queue they arrive on.
+            :const:`None` (the default) preserves the unsigned receive
+            behavior.
     """
 
     ContentDisallowed = ContentDisallowed
@@ -394,7 +439,8 @@ class Consumer:
 
     def __init__(self, channel, queues=None, no_ack=None, auto_declare=None,
                  callbacks=None, on_decode_error=None, on_message=None,
-                 accept=None, prefetch_count=None, tag_prefix=None):
+                 accept=None, prefetch_count=None, tag_prefix=None,
+                 verify_key=None):
         self.channel = channel
         self.queues = maybe_list(queues or [])
         self.no_ack = self.no_ack if no_ack is None else no_ack
@@ -409,6 +455,7 @@ class Consumer:
             self.on_decode_error = on_decode_error
         self.accept = prepare_accept_content(accept)
         self.prefetch_count = prefetch_count
+        self.verify_key = validate_verify_key(verify_key)
 
         if self.channel:
             self.revive(self.channel)
@@ -638,8 +685,9 @@ class Consumer:
         tag = self._active_tags.get(queue.name)
         if tag is None:
             tag = self._add_tag(queue, consumer_tag)
-            queue.consume(tag, self._receive_callback,
-                          no_ack=no_ack, nowait=nowait)
+            queue.consume(
+                tag, self._make_receive_callback(queue.name),
+                no_ack=no_ack, nowait=nowait)
         return tag
 
     def _add_tag(self, queue, consumer_tag=None):
@@ -648,7 +696,22 @@ class Consumer:
         self._active_tags[queue.name] = tag
         return tag
 
-    def _receive_callback(self, message):
+    def authenticate_message(self, message, queue_name):
+        """Verify the HMAC signature of a received message.
+
+        Authentication is skipped when no ``verify_key`` is configured,
+        preserving the default receive behavior.  The check runs before
+        the body is deserialized and before any callback is invoked.
+        """
+        if self.verify_key is not None:
+            verify_message(self.verify_key, message, queue_name)
+
+    def _make_receive_callback(self, queue_name):
+        def callback(message):
+            return self._receive_callback(message, queue_name)
+        return callback
+
+    def _receive_callback(self, message, queue_name=None):
         accept = self.accept
         on_m, channel, decoded = self.on_message, self.channel, None
         try:
@@ -657,6 +720,9 @@ class Consumer:
                 message = m2p(message)
             if accept is not None:
                 message.accept = accept
+            # Authenticate against the actual recipient queue name
+            # before decoding the body or running any callback.
+            self.authenticate_message(message, queue_name)
             if message.errors:
                 return message._reraise_error(self.on_decode_error)
             decoded = None if on_m else message.decode()
