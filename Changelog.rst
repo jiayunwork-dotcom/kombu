@@ -4,6 +4,22 @@
  Change history
 ================
 
+.. _version-5.6.0:
+
+5.6.0
+=====
+:release-date: TBA
+:release-by: TBA
+
+What's Changed
+~~~~~~~~~~~~~~
+
+- Filesystem transport: added durable acknowledgments (``durable_ack``
+  transport option).  When enabled, message files stay in the queue
+  directory and are locked while claimed; unacknowledged deliveries are
+  redelivered after the channel is closed or the consuming process exits.
+  The option applies to every connection sharing the same queue directory.
+
 .. _version-5.5.4:
 
 5.5.4
